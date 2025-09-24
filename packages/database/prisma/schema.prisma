@@ -1,0 +1,937 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// User Management and Authentication
+model User {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  username  String   @unique
+  password  String
+  firstName String
+  lastName  String
+  avatar    String?
+  phone     String?
+  isActive  Boolean  @default(true)
+  isVerified Boolean @default(false)
+  role      UserRole @default(EMPLOYEE)
+  
+  // Organization relationship
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  
+  // Timestamps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  lastLogin DateTime?
+  
+  // HR relationships
+  employee     Employee?
+  managedTeams Department[] @relation("DepartmentManager")
+  
+  // CRM relationships
+  leads        Lead[]
+  accounts     Account[]
+  opportunities Opportunity[]
+  activities   Activity[]
+  
+  // Support tickets
+  assignedTickets SupportTicket[] @relation("AssignedTo")
+  createdTickets  SupportTicket[] @relation("CreatedBy")
+  
+  @@map("users")
+}
+
+enum UserRole {
+  SUPER_ADMIN
+  ORG_ADMIN
+  HR_MANAGER
+  PAYROLL_MANAGER
+  SALES_MANAGER
+  EMPLOYEE
+  CONTRACTOR
+}
+
+// Organization/Tenant Model
+model Organization {
+  id          String @id @default(cuid())
+  name        String
+  slug        String @unique
+  domain      String?
+  logo        String?
+  address     String?
+  city        String?
+  state       String?
+  country     String?
+  zipCode     String?
+  phone       String?
+  website     String?
+  taxId       String?
+  
+  // Settings
+  settings    Json?
+  timezone    String @default("UTC")
+  currency    String @default("USD")
+  
+  // Relationships
+  users       User[]
+  departments Department[]
+  employees   Employee[]
+  vendors     Vendor[]
+  customers   Customer[]
+  products    Product[]
+  
+  // Timestamps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  @@map("organizations")
+}
+
+// ================================
+// HR SERVICE MODELS
+// ================================
+
+model Employee {
+  id           String   @id @default(cuid())
+  employeeId   String   @unique // Custom employee ID
+  userId       String   @unique
+  user         User     @relation(fields: [userId], references: [id])
+  
+  // Basic Info
+  dateOfBirth  DateTime?
+  gender       Gender?
+  maritalStatus MaritalStatus?
+  nationality  String?
+  
+  // Employment Details
+  departmentId   String?
+  department     Department? @relation(fields: [departmentId], references: [id])
+  jobTitle       String
+  employmentType EmploymentType @default(FULL_TIME)
+  startDate      DateTime
+  endDate        DateTime?
+  salary         Decimal?
+  
+  // Contact Info
+  emergencyContactName  String?
+  emergencyContactPhone String?
+  emergencyContactRelation String?
+  
+  // Organization
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  
+  // Relationships
+  timeOffRequests TimeOffRequest[]
+  performanceReviews PerformanceReview[]
+  benefitEnrollments BenefitEnrollment[]
+  payStubs        PayStub[]
+  
+  // Timestamps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  @@map("employees")
+}
+
+enum Gender {
+  MALE
+  FEMALE
+  OTHER
+  PREFER_NOT_TO_SAY
+}
+
+enum MaritalStatus {
+  SINGLE
+  MARRIED
+  DIVORCED
+  WIDOWED
+  SEPARATED
+}
+
+enum EmploymentType {
+  FULL_TIME
+  PART_TIME
+  CONTRACT
+  INTERN
+  TEMPORARY
+}
+
+model Department {
+  id          String  @id @default(cuid())
+  name        String
+  description String?
+  
+  // Manager
+  managerId   String?
+  manager     User?   @relation("DepartmentManager", fields: [managerId], references: [id])
+  
+  // Organization
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  
+  // Relationships
+  employees   Employee[]
+  
+  // Timestamps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  @@map("departments")
+}
+
+model TimeOffRequest {
+  id          String           @id @default(cuid())
+  employeeId  String
+  employee    Employee         @relation(fields: [employeeId], references: [id])
+  
+  type        TimeOffType
+  startDate   DateTime
+  endDate     DateTime
+  days        Int
+  reason      String?
+  status      RequestStatus    @default(PENDING)
+  
+  // Approval
+  approvedBy  String?
+  approvedAt  DateTime?
+  rejectedReason String?
+  
+  // Timestamps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  @@map("time_off_requests")
+}
+
+enum TimeOffType {
+  VACATION
+  SICK_LEAVE
+  PERSONAL
+  MATERNITY
+  PATERNITY
+  BEREAVEMENT
+  OTHER
+}
+
+enum RequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+model PerformanceReview {
+  id         String   @id @default(cuid())
+  employeeId String
+  employee   Employee @relation(fields: [employeeId], references: [id])
+  
+  reviewPeriodStart DateTime
+  reviewPeriodEnd   DateTime
+  
+  // Ratings (1-5 scale)
+  overallRating     Int?
+  goalsRating      Int?
+  skillsRating     Int?
+  behaviorRating   Int?
+  
+  // Comments
+  employeeComments  String?
+  managerComments   String?
+  goals            Json? // Array of goals with status
+  
+  // Status
+  status           ReviewStatus @default(DRAFT)
+  
+  // Timestamps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  @@map("performance_reviews")
+}
+
+enum ReviewStatus {
+  DRAFT
+  SUBMITTED
+  REVIEWED
+  COMPLETED
+}
+
+// ================================
+// ERP SERVICE MODELS
+// ================================
+
+model Vendor {
+  id             String @id @default(cuid())
+  name           String
+  contactPerson  String?
+  email          String?
+  phone          String?
+  address        String?
+  city           String?
+  state          String?
+  country        String?
+  zipCode        String?
+  
+  // Tax info
+  taxId          String?
+  paymentTerms   String?
+  
+  // Organization
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  
+  // Relationships
+  purchaseOrders PurchaseOrder[]
+  products       Product[]
+  
+  // Timestamps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  @@map("vendors")
+}
+
+model Product {
+  id          String  @id @default(cuid())
+  sku         String  @unique
+  name        String
+  description String?
+  category    String?
+  unit        String  @default("piece")
+  
+  // Pricing
+  costPrice   Decimal?
+  sellingPrice Decimal?
+  
+  // Inventory
+  currentStock Int     @default(0)
+  minStock     Int     @default(0)
+  maxStock     Int?
+  
+  // Vendor
+  vendorId    String?
+  vendor      Vendor? @relation(fields: [vendorId], references: [id])
+  
+  // Organization
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  
+  // Relationships
+  purchaseOrderItems PurchaseOrderItem[]
+  inventoryMovements InventoryMovement[]
+  
+  // Timestamps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  @@map("products")
+}
+
+model PurchaseOrder {
+  id           String             @id @default(cuid())
+  orderNumber  String             @unique
+  vendorId     String
+  vendor       Vendor             @relation(fields: [vendorId], references: [id])
+  
+  orderDate    DateTime           @default(now())
+  expectedDate DateTime?
+  
+  status       PurchaseOrderStatus @default(DRAFT)
+  
+  // Totals
+  subtotal     Decimal            @default(0)
+  taxAmount    Decimal            @default(0)
+  totalAmount  Decimal            @default(0)
+  
+  notes        String?
+  
+  // Relationships
+  items        PurchaseOrderItem[]
+  
+  // Timestamps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  @@map("purchase_orders")
+}
+
+enum PurchaseOrderStatus {
+  DRAFT
+  SENT
+  CONFIRMED
+  RECEIVED
+  CANCELLED
+}
+
+model PurchaseOrderItem {
+  id              String        @id @default(cuid())
+  purchaseOrderId String
+  purchaseOrder   PurchaseOrder @relation(fields: [purchaseOrderId], references: [id])
+  
+  productId       String
+  product         Product       @relation(fields: [productId], references: [id])
+  
+  quantity        Int
+  unitPrice       Decimal
+  totalPrice      Decimal
+  
+  receivedQuantity Int          @default(0)
+  
+  @@map("purchase_order_items")
+}
+
+model InventoryMovement {
+  id              String          @id @default(cuid())
+  productId       String
+  product         Product         @relation(fields: [productId], references: [id])
+  
+  type            MovementType
+  quantity        Int
+  reference       String?         // PO number, sale number, etc.
+  notes           String?
+  
+  // Before and after quantities
+  quantityBefore  Int
+  quantityAfter   Int
+  
+  // Timestamps
+  createdAt DateTime @default(now())
+  
+  @@map("inventory_movements")
+}
+
+enum MovementType {
+  PURCHASE
+  SALE
+  ADJUSTMENT
+  RETURN
+  DAMAGE
+  TRANSFER
+}
+
+// ================================
+// CRM SERVICE MODELS
+// ================================
+
+model Customer {
+  id          String @id @default(cuid())
+  name        String
+  email       String?
+  phone       String?
+  website     String?
+  
+  // Address
+  address     String?
+  city        String?
+  state       String?
+  country     String?
+  zipCode     String?
+  
+  // Business info
+  industry    String?
+  companySize String?
+  
+  // Organization
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  
+  // Relationships
+  accounts    Account[]
+  leads       Lead[]
+  
+  // Timestamps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  @@map("customers")
+}
+
+model Lead {
+  id          String     @id @default(cuid())
+  firstName   String
+  lastName    String
+  email       String
+  phone       String?
+  company     String?
+  jobTitle    String?
+  
+  // Lead details
+  source      LeadSource @default(WEBSITE)
+  status      LeadStatus @default(NEW)
+  
+  // Assignment
+  assignedToId String?
+  assignedTo   User?      @relation(fields: [assignedToId], references: [id])
+  
+  // Customer relationship
+  customerId   String?
+  customer     Customer?  @relation(fields: [customerId], references: [id])
+  
+  // Conversion
+  convertedAt  DateTime?
+  accountId    String?
+  account      Account?   @relation(fields: [accountId], references: [id])
+  
+  // Timestamps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  @@map("leads")
+}
+
+enum LeadSource {
+  WEBSITE
+  EMAIL_CAMPAIGN
+  SOCIAL_MEDIA
+  REFERRAL
+  COLD_CALL
+  TRADE_SHOW
+  OTHER
+}
+
+enum LeadStatus {
+  NEW
+  CONTACTED
+  QUALIFIED
+  PROPOSAL_SENT
+  CONVERTED
+  LOST
+}
+
+model Account {
+  id          String @id @default(cuid())
+  name        String
+  
+  // Customer relationship
+  customerId  String?
+  customer    Customer? @relation(fields: [customerId], references: [id])
+  
+  // Account details
+  industry    String?
+  annualRevenue Decimal?
+  employees   Int?
+  
+  // Assignment
+  ownerId     String?
+  owner       User?     @relation(fields: [ownerId], references: [id])
+  
+  // Relationships
+  leads       Lead[]
+  opportunities Opportunity[]
+  contacts    Contact[]
+  activities  Activity[]
+  
+  // Timestamps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  @@map("accounts")
+}
+
+model Contact {
+  id          String  @id @default(cuid())
+  firstName   String
+  lastName    String
+  email       String?
+  phone       String?
+  jobTitle    String?
+  
+  // Account relationship
+  accountId   String?
+  account     Account? @relation(fields: [accountId], references: [id])
+  
+  // Timestamps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  @@map("contacts")
+}
+
+model Opportunity {
+  id          String            @id @default(cuid())
+  name        String
+  description String?
+  
+  // Financial
+  amount      Decimal?
+  
+  // Timeline
+  closeDate   DateTime?
+  
+  // Status
+  stage       OpportunityStage  @default(PROSPECTING)
+  probability Int               @default(0) // 0-100
+  
+  // Assignment
+  ownerId     String?
+  owner       User?             @relation(fields: [ownerId], references: [id])
+  
+  // Account relationship
+  accountId   String?
+  account     Account?          @relation(fields: [accountId], references: [id])
+  
+  // Relationships
+  activities  Activity[]
+  
+  // Timestamps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  @@map("opportunities")
+}
+
+enum OpportunityStage {
+  PROSPECTING
+  QUALIFICATION
+  PROPOSAL
+  NEGOTIATION
+  CLOSED_WON
+  CLOSED_LOST
+}
+
+model Activity {
+  id          String       @id @default(cuid())
+  type        ActivityType
+  subject     String
+  description String?
+  
+  // Timing
+  dueDate     DateTime?
+  completedAt DateTime?
+  
+  // Status
+  status      ActivityStatus @default(PLANNED)
+  priority    Priority       @default(MEDIUM)
+  
+  // Assignment
+  assignedToId String?
+  assignedTo   User?         @relation(fields: [assignedToId], references: [id])
+  
+  // Relationships
+  accountId     String?
+  account       Account?      @relation(fields: [accountId], references: [id])
+  
+  opportunityId String?
+  opportunity   Opportunity?  @relation(fields: [opportunityId], references: [id])
+  
+  // Timestamps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  @@map("activities")
+}
+
+enum ActivityType {
+  CALL
+  EMAIL
+  MEETING
+  TASK
+  NOTE
+}
+
+enum ActivityStatus {
+  PLANNED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum Priority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+// Support Tickets
+model SupportTicket {
+  id          String        @id @default(cuid())
+  ticketNumber String       @unique
+  subject     String
+  description String
+  
+  // Status
+  status      TicketStatus  @default(OPEN)
+  priority    Priority      @default(MEDIUM)
+  
+  // Assignment
+  createdById String
+  createdBy   User          @relation("CreatedBy", fields: [createdById], references: [id])
+  
+  assignedToId String?
+  assignedTo   User?         @relation("AssignedTo", fields: [assignedToId], references: [id])
+  
+  // Resolution
+  resolution  String?
+  resolvedAt  DateTime?
+  
+  // Timestamps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  @@map("support_tickets")
+}
+
+enum TicketStatus {
+  OPEN
+  IN_PROGRESS
+  RESOLVED
+  CLOSED
+  CANCELLED
+}
+
+// ================================
+// PAYROLL SERVICE MODELS
+// ================================
+
+model PayPeriod {
+  id        String   @id @default(cuid())
+  startDate DateTime
+  endDate   DateTime
+  payDate   DateTime
+  
+  status    PayPeriodStatus @default(OPEN)
+  
+  // Relationships
+  payStubs  PayStub[]
+  
+  // Timestamps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  @@map("pay_periods")
+}
+
+enum PayPeriodStatus {
+  OPEN
+  PROCESSING
+  COMPLETED
+  LOCKED
+}
+
+model PayStub {
+  id           String     @id @default(cuid())
+  employeeId   String
+  employee     Employee   @relation(fields: [employeeId], references: [id])
+  
+  payPeriodId  String
+  payPeriod    PayPeriod  @relation(fields: [payPeriodId], references: [id])
+  
+  // Earnings
+  baseSalary   Decimal    @default(0)
+  overtime     Decimal    @default(0)
+  bonus        Decimal    @default(0)
+  commission   Decimal    @default(0)
+  grossPay     Decimal    @default(0)
+  
+  // Deductions
+  federalTax   Decimal    @default(0)
+  stateTax     Decimal    @default(0)
+  socialSecurity Decimal  @default(0)
+  medicare     Decimal    @default(0)
+  retirement   Decimal    @default(0)
+  healthInsurance Decimal @default(0)
+  otherDeductions Decimal @default(0)
+  totalDeductions Decimal @default(0)
+  
+  // Net pay
+  netPay       Decimal    @default(0)
+  
+  // Hours (for hourly employees)
+  regularHours Decimal?   @default(0)
+  overtimeHours Decimal?  @default(0)
+  
+  // Status
+  status       PayStubStatus @default(DRAFT)
+  
+  // Timestamps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  @@map("pay_stubs")
+}
+
+enum PayStubStatus {
+  DRAFT
+  APPROVED
+  PAID
+}
+
+// Benefits Management
+model Benefit {
+  id          String @id @default(cuid())
+  name        String
+  description String?
+  type        BenefitType
+  
+  // Cost
+  employerCost Decimal @default(0)
+  employeeCost Decimal @default(0)
+  
+  // Active status
+  isActive    Boolean @default(true)
+  
+  // Relationships
+  enrollments BenefitEnrollment[]
+  
+  // Timestamps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  @@map("benefits")
+}
+
+enum BenefitType {
+  HEALTH_INSURANCE
+  DENTAL_INSURANCE
+  VISION_INSURANCE
+  LIFE_INSURANCE
+  RETIREMENT_401K
+  FLEXIBLE_SPENDING
+  OTHER
+}
+
+model BenefitEnrollment {
+  id         String   @id @default(cuid())
+  employeeId String
+  employee   Employee @relation(fields: [employeeId], references: [id])
+  
+  benefitId  String
+  benefit    Benefit  @relation(fields: [benefitId], references: [id])
+  
+  // Enrollment details
+  enrolledAt DateTime @default(now())
+  effectiveDate DateTime
+  endDate    DateTime?
+  
+  // Cost
+  employeeContribution Decimal @default(0)
+  
+  // Status
+  status     EnrollmentStatus @default(ACTIVE)
+  
+  // Timestamps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  @@unique([employeeId, benefitId])
+  @@map("benefit_enrollments")
+}
+
+enum EnrollmentStatus {
+  ACTIVE
+  TERMINATED
+  SUSPENDED
+}
+
+// ================================
+// LETTER GENERATION SERVICE MODELS
+// ================================
+
+model LetterTemplate {
+  id          String @id @default(cuid())
+  name        String
+  description String?
+  category    LetterCategory
+  
+  // Template content
+  subject     String?
+  content     String // HTML template with placeholders
+  variables   Json   // Array of variable definitions
+  
+  // Settings
+  isActive    Boolean @default(true)
+  isDefault   Boolean @default(false)
+  
+  // Relationships
+  letters     Letter[]
+  
+  // Timestamps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  @@map("letter_templates")
+}
+
+enum LetterCategory {
+  OFFER_LETTER
+  TERMINATION
+  WARNING
+  PROMOTION
+  SALARY_CHANGE
+  GENERAL_HR
+  PAYROLL
+  BENEFITS
+  OTHER
+}
+
+model Letter {
+  id         String         @id @default(cuid())
+  templateId String?
+  template   LetterTemplate? @relation(fields: [templateId], references: [id])
+  
+  // Letter details
+  recipient  String
+  subject    String?
+  content    String
+  
+  // Status
+  status     LetterStatus   @default(DRAFT)
+  
+  // Generation details
+  generatedBy String
+  variables   Json?          // Variable values used
+  
+  // Approval workflow
+  approvedBy  String?
+  approvedAt  DateTime?
+  sentAt      DateTime?
+  
+  // File storage
+  filePath    String?
+  fileType    String         @default("pdf")
+  
+  // Timestamps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  @@map("letters")
+}
+
+enum LetterStatus {
+  DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  SENT
+  CANCELLED
+}
+
+// ================================
+// AUDIT AND LOGGING
+// ================================
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  userId     String?
+  action     String
+  resource   String
+  resourceId String?
+  details    Json?
+  ipAddress  String?
+  userAgent  String?
+  
+  // Timestamps
+  createdAt DateTime @default(now())
+  
+  @@map("audit_logs")
+}

@@ -1,0 +1,386 @@
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches: [ main, develop, staging ]
+  pull_request:
+    branches: [ main, develop ]
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  # Code Quality and Testing
+  quality:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node-version: [18.x, 20.x]
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+
+    - name: Setup Node.js ${{ matrix.node-version }}
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ matrix.node-version }}
+        cache: 'npm'
+
+    - name: Install dependencies
+      run: npm ci
+
+    - name: Lint code
+      run: npm run lint
+
+    - name: Type check
+      run: npm run type-check
+
+    - name: Run tests
+      run: npm run test
+
+    - name: Build project
+      run: npm run build
+
+    - name: Generate test coverage
+      run: npm run test:coverage
+      if: matrix.node-version == '20.x'
+
+    - name: Upload coverage reports
+      uses: codecov/codecov-action@v3
+      if: matrix.node-version == '20.x'
+      with:
+        token: ${{ secrets.CODECOV_TOKEN }}
+        files: ./coverage/lcov.info
+
+  # Security Scanning
+  security:
+    runs-on: ubuntu-latest
+    needs: quality
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Run Trivy vulnerability scanner
+      uses: aquasecurity/trivy-action@master
+      with:
+        scan-type: 'fs'
+        scan-ref: '.'
+        format: 'sarif'
+        output: 'trivy-results.sarif'
+
+    - name: Upload Trivy scan results to GitHub Security tab
+      uses: github/codeql-action/upload-sarif@v2
+      if: always()
+      with:
+        sarif_file: 'trivy-results.sarif'
+
+    - name: Audit npm packages
+      run: npm audit --audit-level high
+
+  # Build Docker Images
+  build:
+    runs-on: ubuntu-latest
+    needs: [quality, security]
+    strategy:
+      matrix:
+        service: 
+          - api-gateway
+          - hr-service
+          - erp-service
+          - crm-service
+          - payroll-service
+          - letter-service
+          - web-app
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Log in to Container Registry
+      uses: docker/login-action@v3
+      with:
+        registry: ${{ env.REGISTRY }}
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+
+    - name: Extract metadata
+      id: meta
+      uses: docker/metadata-action@v5
+      with:
+        images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/${{ matrix.service }}
+        tags: |
+          type=ref,event=branch
+          type=ref,event=pr
+          type=semver,pattern={{version}}
+          type=semver,pattern={{major}}.{{minor}}
+          type=sha,prefix={{branch}}-
+
+    - name: Build and push Docker image
+      uses: docker/build-push-action@v5
+      with:
+        context: .
+        file: ./services/${{ matrix.service }}/Dockerfile
+        push: true
+        tags: ${{ steps.meta.outputs.tags }}
+        labels: ${{ steps.meta.outputs.labels }}
+        cache-from: type=gha
+        cache-to: type=gha,mode=max
+
+  # Deploy to Development
+  deploy-dev:
+    runs-on: ubuntu-latest
+    needs: build
+    if: github.ref == 'refs/heads/develop' && github.event_name == 'push'
+    environment: development
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Configure AWS credentials
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+        aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        aws-region: us-east-1
+
+    - name: Install kubectl
+      uses: azure/setup-kubectl@v3
+      with:
+        version: 'v1.28.0'
+
+    - name: Update kubeconfig
+      run: |
+        aws eks update-kubeconfig --region us-east-1 --name vishmuka-dev-cluster
+
+    - name: Deploy to Kubernetes
+      run: |
+        # Update image tags in kubernetes manifests
+        sed -i "s|image: .*|image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/api-gateway:${{ github.sha }}|g" k8s/dev/api-gateway-deployment.yaml
+        sed -i "s|image: .*|image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/hr-service:${{ github.sha }}|g" k8s/dev/hr-service-deployment.yaml
+        sed -i "s|image: .*|image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/erp-service:${{ github.sha }}|g" k8s/dev/erp-service-deployment.yaml
+        sed -i "s|image: .*|image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/crm-service:${{ github.sha }}|g" k8s/dev/crm-service-deployment.yaml
+        sed -i "s|image: .*|image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/payroll-service:${{ github.sha }}|g" k8s/dev/payroll-service-deployment.yaml
+        sed -i "s|image: .*|image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/letter-service:${{ github.sha }}|g" k8s/dev/letter-service-deployment.yaml
+        sed -i "s|image: .*|image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/web-app:${{ github.sha }}|g" k8s/dev/web-app-deployment.yaml
+        
+        kubectl apply -f k8s/dev/
+
+    - name: Verify deployment
+      run: |
+        kubectl rollout status deployment/api-gateway -n vishmuka-dev
+        kubectl rollout status deployment/hr-service -n vishmuka-dev
+        kubectl rollout status deployment/erp-service -n vishmuka-dev
+        kubectl rollout status deployment/crm-service -n vishmuka-dev
+        kubectl rollout status deployment/payroll-service -n vishmuka-dev
+        kubectl rollout status deployment/letter-service -n vishmuka-dev
+        kubectl rollout status deployment/web-app -n vishmuka-dev
+
+    - name: Run smoke tests
+      run: |
+        # Wait for services to be ready
+        sleep 60
+        
+        # Health check endpoints
+        kubectl get pods -n vishmuka-dev
+        
+        # Get service URL and run basic health checks
+        DEV_URL=$(kubectl get service api-gateway -n vishmuka-dev -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+        curl -f http://$DEV_URL/health || exit 1
+
+  # Deploy to QA
+  deploy-qa:
+    runs-on: ubuntu-latest
+    needs: deploy-dev
+    if: github.ref == 'refs/heads/develop' && github.event_name == 'push'
+    environment: qa
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Configure AWS credentials
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+        aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        aws-region: us-east-1
+
+    - name: Install kubectl
+      uses: azure/setup-kubectl@v3
+      with:
+        version: 'v1.28.0'
+
+    - name: Update kubeconfig
+      run: |
+        aws eks update-kubeconfig --region us-east-1 --name vishmuka-qa-cluster
+
+    - name: Deploy to QA Kubernetes
+      run: |
+        # Update image tags in kubernetes manifests
+        sed -i "s|image: .*|image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/api-gateway:${{ github.sha }}|g" k8s/qa/api-gateway-deployment.yaml
+        sed -i "s|image: .*|image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/hr-service:${{ github.sha }}|g" k8s/qa/hr-service-deployment.yaml
+        sed -i "s|image: .*|image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/erp-service:${{ github.sha }}|g" k8s/qa/erp-service-deployment.yaml
+        sed -i "s|image: .*|image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/crm-service:${{ github.sha }}|g" k8s/qa/crm-service-deployment.yaml
+        sed -i "s|image: .*|image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/payroll-service:${{ github.sha }}|g" k8s/qa/payroll-service-deployment.yaml
+        sed -i "s|image: .*|image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/letter-service:${{ github.sha }}|g" k8s/qa/letter-service-deployment.yaml
+        sed -i "s|image: .*|image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/web-app:${{ github.sha }}|g" k8s/qa/web-app-deployment.yaml
+        
+        kubectl apply -f k8s/qa/
+
+    - name: Run integration tests
+      run: |
+        # Wait for deployment
+        kubectl rollout status deployment/api-gateway -n vishmuka-qa
+        
+        # Run comprehensive test suite
+        QA_URL=$(kubectl get service api-gateway -n vishmuka-qa -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+        npm run test:integration -- --baseUrl=http://$QA_URL
+
+  # Deploy to Staging
+  deploy-staging:
+    runs-on: ubuntu-latest
+    needs: [build]
+    if: github.ref == 'refs/heads/staging' && github.event_name == 'push'
+    environment: staging
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Configure AWS credentials
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+        aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        aws-region: us-east-1
+
+    - name: Install kubectl
+      uses: azure/setup-kubectl@v3
+      with:
+        version: 'v1.28.0'
+
+    - name: Update kubeconfig
+      run: |
+        aws eks update-kubeconfig --region us-east-1 --name vishmuka-staging-cluster
+
+    - name: Deploy to Staging
+      run: |
+        # Update image tags in kubernetes manifests
+        sed -i "s|image: .*|image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/api-gateway:${{ github.sha }}|g" k8s/staging/api-gateway-deployment.yaml
+        sed -i "s|image: .*|image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/hr-service:${{ github.sha }}|g" k8s/staging/hr-service-deployment.yaml
+        sed -i "s|image: .*|image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/erp-service:${{ github.sha }}|g" k8s/staging/erp-service-deployment.yaml
+        sed -i "s|image: .*|image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/crm-service:${{ github.sha }}|g" k8s/staging/crm-service-deployment.yaml
+        sed -i "s|image: .*|image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/payroll-service:${{ github.sha }}|g" k8s/staging/payroll-service-deployment.yaml
+        sed -i "s|image: .*|image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/letter-service:${{ github.sha }}|g" k8s/staging/letter-service-deployment.yaml
+        sed -i "s|image: .*|image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/web-app:${{ github.sha }}|g" k8s/staging/web-app-deployment.yaml
+        
+        kubectl apply -f k8s/staging/
+
+    - name: Run staging tests
+      run: |
+        kubectl rollout status deployment/api-gateway -n vishmuka-staging
+        
+        # Run full test suite including performance tests
+        STAGING_URL=$(kubectl get service api-gateway -n vishmuka-staging -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+        npm run test:e2e -- --baseUrl=http://$STAGING_URL
+        npm run test:performance -- --baseUrl=http://$STAGING_URL
+
+  # Deploy to Production
+  deploy-production:
+    runs-on: ubuntu-latest
+    needs: [build]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    environment: production
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Configure AWS credentials
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+        aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        aws-region: us-east-1
+
+    - name: Install kubectl
+      uses: azure/setup-kubectl@v3
+      with:
+        version: 'v1.28.0'
+
+    - name: Update kubeconfig
+      run: |
+        aws eks update-kubeconfig --region us-east-1 --name vishmuka-prod-cluster
+
+    - name: Blue-Green Deployment to Production
+      run: |
+        # Create new deployment version
+        TIMESTAMP=$(date +%Y%m%d%H%M%S)
+        
+        # Update image tags
+        sed -i "s|image: .*|image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/api-gateway:${{ github.sha }}|g" k8s/prod/api-gateway-deployment.yaml
+        sed -i "s|image: .*|image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/hr-service:${{ github.sha }}|g" k8s/prod/hr-service-deployment.yaml
+        sed -i "s|image: .*|image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/erp-service:${{ github.sha }}|g" k8s/prod/erp-service-deployment.yaml
+        sed -i "s|image: .*|image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/crm-service:${{ github.sha }}|g" k8s/prod/crm-service-deployment.yaml
+        sed -i "s|image: .*|image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/payroll-service:${{ github.sha }}|g" k8s/prod/payroll-service-deployment.yaml
+        sed -i "s|image: .*|image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/letter-service:${{ github.sha }}|g" k8s/prod/letter-service-deployment.yaml
+        sed -i "s|image: .*|image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/web-app:${{ github.sha }}|g" k8s/prod/web-app-deployment.yaml
+        
+        # Deploy with rolling update
+        kubectl apply -f k8s/prod/
+
+    - name: Verify production deployment
+      run: |
+        # Wait for all deployments to be ready
+        kubectl rollout status deployment/api-gateway -n vishmuka-prod --timeout=600s
+        kubectl rollout status deployment/hr-service -n vishmuka-prod --timeout=600s
+        kubectl rollout status deployment/erp-service -n vishmuka-prod --timeout=600s
+        kubectl rollout status deployment/crm-service -n vishmuka-prod --timeout=600s
+        kubectl rollout status deployment/payroll-service -n vishmuka-prod --timeout=600s
+        kubectl rollout status deployment/letter-service -n vishmuka-prod --timeout=600s
+        kubectl rollout status deployment/web-app -n vishmuka-prod --timeout=600s
+
+    - name: Run production smoke tests
+      run: |
+        # Health checks
+        PROD_URL=$(kubectl get service api-gateway -n vishmuka-prod -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+        curl -f http://$PROD_URL/health || exit 1
+        
+        # Basic functionality tests
+        npm run test:smoke -- --baseUrl=http://$PROD_URL
+
+    - name: Create GitHub Release
+      uses: actions/create-release@v1
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      with:
+        tag_name: v${{ github.run_number }}
+        release_name: Release v${{ github.run_number }}
+        body: |
+          Automated release from commit ${{ github.sha }}
+          
+          Changes in this release:
+          ${{ github.event.head_commit.message }}
+        draft: false
+        prerelease: false
+
+  # Notification
+  notify:
+    runs-on: ubuntu-latest
+    needs: [deploy-dev, deploy-qa, deploy-staging, deploy-production]
+    if: always()
+
+    steps:
+    - name: Notify Slack
+      uses: 8398a7/action-slack@v3
+      with:
+        status: ${{ job.status }}
+        channel: '#deployments'
+        webhook_url: ${{ secrets.SLACK_WEBHOOK }}
+        fields: repo,message,commit,author,action,eventName,ref,workflow

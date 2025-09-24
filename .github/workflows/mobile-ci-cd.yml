@@ -1,0 +1,169 @@
+name: Mobile App CI/CD
+
+on:
+  push:
+    branches: [ main, develop ]
+    paths:
+      - 'apps/mobile/**'
+  pull_request:
+    branches: [ main, develop ]
+    paths:
+      - 'apps/mobile/**'
+
+jobs:
+  # Build and Test iOS
+  ios:
+    runs-on: macos-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '20.x'
+        cache: 'npm'
+        cache-dependency-path: apps/mobile/package-lock.json
+
+    - name: Install dependencies
+      working-directory: apps/mobile
+      run: npm ci
+
+    - name: Setup Ruby
+      uses: ruby/setup-ruby@v1
+      with:
+        ruby-version: '3.0'
+        bundler-cache: true
+        working-directory: apps/mobile/ios
+
+    - name: Install CocoaPods
+      working-directory: apps/mobile/ios
+      run: |
+        gem install cocoapods
+        pod install
+
+    - name: Build iOS app
+      working-directory: apps/mobile
+      run: |
+        npx react-native build-ios --mode Debug
+
+    - name: Run iOS tests
+      working-directory: apps/mobile
+      run: |
+        npm run test:ios
+
+  # Build and Test Android
+  android:
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '20.x'
+        cache: 'npm'
+        cache-dependency-path: apps/mobile/package-lock.json
+
+    - name: Setup Java
+      uses: actions/setup-java@v4
+      with:
+        java-version: '17'
+        distribution: 'temurin'
+
+    - name: Setup Android SDK
+      uses: android-actions/setup-android@v3
+
+    - name: Install dependencies
+      working-directory: apps/mobile
+      run: npm ci
+
+    - name: Build Android app
+      working-directory: apps/mobile
+      run: |
+        npx react-native build-android --mode debug
+
+    - name: Run Android tests
+      working-directory: apps/mobile
+      run: |
+        npm run test:android
+
+  # Deploy to App Stores (Production only)
+  deploy-stores:
+    runs-on: macos-latest
+    needs: [ios, android]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '20.x'
+        cache: 'npm'
+        cache-dependency-path: apps/mobile/package-lock.json
+
+    - name: Install dependencies
+      working-directory: apps/mobile
+      run: npm ci
+
+    # iOS App Store deployment
+    - name: Setup Ruby
+      uses: ruby/setup-ruby@v1
+      with:
+        ruby-version: '3.0'
+        bundler-cache: true
+        working-directory: apps/mobile/ios
+
+    - name: Install CocoaPods
+      working-directory: apps/mobile/ios
+      run: |
+        gem install cocoapods
+        pod install
+
+    - name: Build iOS Release
+      working-directory: apps/mobile
+      env:
+        FASTLANE_APPLE_APPLICATION_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+      run: |
+        npx react-native build-ios --mode Release
+
+    - name: Deploy to TestFlight
+      working-directory: apps/mobile/ios
+      env:
+        FASTLANE_APPLE_APPLICATION_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        FASTLANE_USER: ${{ secrets.APPLE_ID }}
+        FASTLANE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+        MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+      run: |
+        bundle exec fastlane beta
+
+    # Android Play Store deployment
+    - name: Setup Java
+      uses: actions/setup-java@v4
+      with:
+        java-version: '17'
+        distribution: 'temurin'
+
+    - name: Build Android Release
+      working-directory: apps/mobile
+      env:
+        ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      run: |
+        npx react-native build-android --mode release
+
+    - name: Deploy to Google Play
+      working-directory: apps/mobile
+      env:
+        GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+      run: |
+        npx @react-native-community/cli upload-android \
+          --track internal \
+          --release-status draft

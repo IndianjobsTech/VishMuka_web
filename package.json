@@ -1,0 +1,82 @@
+{
+  "name": "vishmuka-business-platform",
+  "version": "1.0.0",
+  "description": "Comprehensive business management platform with HR, ERP, CRM, Payroll, and Letter Generation",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "services/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "turbo run build",
+    "dev": "turbo run dev",
+    "lint": "turbo run lint",
+    "test": "turbo run test",
+    "clean": "turbo run clean",
+    "type-check": "turbo run type-check",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "prepare": "husky install",
+    "start:all": "concurrently \"npm run dev:api-gateway\" \"npm run dev:hr\" \"npm run dev:erp\" \"npm run dev:crm\" \"npm run dev:payroll\" \"npm run dev:letters\" \"npm run dev:web\" \"npm run dev:mobile\"",
+    "dev:api-gateway": "cd services/api-gateway && npm run dev",
+    "dev:hr": "cd services/hr-service && npm run dev",
+    "dev:erp": "cd services/erp-service && npm run dev",
+    "dev:crm": "cd services/crm-service && npm run dev",
+    "dev:payroll": "cd services/payroll-service && npm run dev",
+    "dev:letters": "cd services/letter-service && npm run dev",
+    "dev:web": "cd apps/web && npm run dev",
+    "dev:mobile": "cd apps/mobile && npm run start",
+    "docker:build": "docker-compose build",
+    "docker:up": "docker-compose up -d",
+    "docker:down": "docker-compose down",
+    "migrate": "npm run migrate --workspace=packages/database",
+    "seed": "npm run seed --workspace=packages/database"
+  },
+  "devDependencies": {
+    "@commitlint/cli": "^18.4.3",
+    "@commitlint/config-conventional": "^18.4.3",
+    "@types/node": "^20.10.4",
+    "concurrently": "^8.2.2",
+    "husky": "^8.0.3",
+    "lint-staged": "^15.2.0",
+    "prettier": "^3.1.1",
+    "turbo": "^1.11.2",
+    "typescript": "^5.3.3"
+  },
+  "lint-staged": {
+    "*.{js,jsx,ts,tsx,json,css,scss,md}": [
+      "prettier --write"
+    ],
+    "*.{js,jsx,ts,tsx}": [
+      "eslint --fix"
+    ]
+  },
+  "commitlint": {
+    "extends": [
+      "@commitlint/config-conventional"
+    ]
+  },
+  "engines": {
+    "node": ">=18.0.0",
+    "npm": ">=9.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/IndianjobsTech/VishMuka_web.git"
+  },
+  "keywords": [
+    "hr",
+    "erp",
+    "crm",
+    "payroll",
+    "business-management",
+    "microservices",
+    "react",
+    "next.js",
+    "react-native",
+    "typescript"
+  ],
+  "author": "VishMuka Team",
+  "license": "MIT"
+}
